@@ -6,7 +6,7 @@ import heapq
 pygame.init()
 pygame.key.set_repeat(200, 60)
 
-#print(pygame.font.get_fonts())
+
 # Fixed grid dimensions (number of characters)
 COLS = 100
 ROWS = 40
@@ -18,13 +18,13 @@ WIDTH, HEIGHT = screen.get_size()
 pygame.display.set_caption("ASCII Grid Roguelike")
 
 NUMROOMS = 80
-NUM_ENEMIES = 10
+PLAYER_DMG = 10
 PLAYER_MAX_HP = 50
 ENEMY_MAX_HP = 20
 
 player_hp = PLAYER_MAX_HP
 
-def a_star(start, goal, blocked):
+def a_star(start, goal, occupied):
     if start == goal:
         return None
 
@@ -52,10 +52,12 @@ def a_star(start, goal, blocked):
                 continue
             if WholeMap[nr][nc] == '#':
                 continue
-            if neighbor != goal and neighbor in blocked:
-                continue
 
-            tentative_g = current_g + 1
+            # Soft penalty for occupied tiles: enemies flank around in open rooms,
+            # but still queue up behind each other in 1-tile corridors instead of freezing.
+            step_cost = 6 if (neighbor != goal and neighbor in occupied) else 1
+            tentative_g = current_g + step_cost
+
             if tentative_g < g_score.get(neighbor, float('inf')):
                 came_from[neighbor] = current
                 g_score[neighbor] = tentative_g
@@ -306,7 +308,7 @@ def try_move(dr, dc):
     else:
         # Normal movement
         if (new_r, new_c) in enemy_dict:
-            enemy_dict[(new_r, new_c)] -= 10 # Damage dealt to enemy
+            enemy_dict[(new_r, new_c)] -= PLAYER_DMG # Damage dealt to enemy
             # If enemy dies
             if enemy_dict[(new_r, new_c)] <= 0:
                 del enemy_dict[(new_r, new_c)]
@@ -318,34 +320,48 @@ def try_move(dr, dc):
     
 def enemy_move():
     global enemy_dict, player_hp
-    new_enemy_dict = {} 
-
     target = tuple(playerpos)
+    unmoved = dict(enemy_dict)
+    new_enemy_dict = {}
+    visiting = set()
 
-    sorted_enemies = sorted(
-        enemy_dict.items(),
-        key=lambda item: abs(item[0][0] - target[0]) + abs(item[0][1] - target[1]),
-    )
-    remaining_enemies = set(enemy_dict.keys())
+    def resolve_enemy(pos):
+        global player_hp
+        if pos not in unmoved:
+            return
+        hp = unmoved[pos]
+        visiting.add(pos)
 
-    for (r, c), hp in sorted_enemies:
-        remaining_enemies.remove((r, c))
-        blocked = set(new_enemy_dict.keys()) | remaining_enemies
-        next_step = a_star((r, c), target, blocked)
+        occupied = (set(new_enemy_dict.keys()) | set(unmoved.keys())) - {pos}
+        next_step = a_star(pos, target, occupied)
 
         if next_step is not None:
+            # If the desired tile is occupied by an enemy that hasn't moved yet, let it move first
+            if next_step in unmoved and next_step not in visiting:
+                resolve_enemy(next_step)
+
             new_r, new_c = next_step
             if [new_r, new_c] == playerpos:
-                player_hp = max(0, player_hp - 5)
+                player_hp = max(0, player_hp - 5)  # Damage dealt by enemy
+                new_enemy_dict[pos] = hp
+            elif next_step not in new_enemy_dict and next_step not in unmoved:
+                new_enemy_dict[next_step] = hp
             else:
-                new_enemy_dict[(new_r, new_c)] = hp
-
+                new_enemy_dict[pos] = hp
         else:
-            new_enemy_dict[(r, c)] = hp
+            new_enemy_dict[pos] = hp
+
+        del unmoved[pos]
+        visiting.remove(pos)
+
+    for pos in sorted(
+        list(enemy_dict.keys()),
+        key=lambda p: abs(p[0] - target[0]) + abs(p[1] - target[1]),
+    ):
+        resolve_enemy(pos)
 
     enemy_dict = new_enemy_dict
 
-        
 while running:
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
